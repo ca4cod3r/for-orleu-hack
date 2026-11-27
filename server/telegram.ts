@@ -1,7 +1,7 @@
 // Optional Telegram channel for hosts: orders arrive on a real phone with Accept / Decline buttons.
 // Enabled only when TELEGRAM_BOT_TOKEN is set. Uses long polling, so no public URL is needed.
 import type { Booking, BookingItem, Provider } from "../shared/types.js";
-import { formatKzt } from "../shared/types.js";
+import { TYPE_LABEL, formatKzt } from "../shared/types.js";
 import { db } from "./db.js";
 import { applyStatus } from "./booking.js";
 
@@ -82,7 +82,10 @@ export async function notifyBooking(b: Booking, only?: string[]) {
           },
         });
       } catch (err) {
-        console.error("[telegram] send failed:", (err as Error).message);
+        const m = (err as Error).message;
+        console.error("[telegram] send failed:", m);
+        // A chat that no longer exists (or blocked the bot) must not look "connected" in the inbox.
+        if (/chat not found|blocked|deactivated/i.test(m)) db.setProviderChat(pid, undefined);
       }
     }),
   );
@@ -94,59 +97,112 @@ interface Update {
   callback_query?: { id: string; data?: string; message?: { chat: { id: number }; message_id: number; text?: string } };
 }
 
+const isLinked = (chatId: number) => db.providers().some((p) => p.telegramChatId === chatId);
+
+async function linkHost(chatId: number, p: Provider) {
+  db.setProviderChat(p.id, chatId);
+  const kk = p.hostLang === "kk";
+  await api("sendMessage", {
+    chat_id: chatId,
+    text: kk
+      ? `Сәлем, ${p.ownerName}! 👋 Енді Qonaq тапсырыстары осында келеді.
+«${p.title.kk.replace(/[«»]/g, "")}» карточкаңыз қытай туристеріне көрсетіліп тұр.
+
+Басқа хозяинді қосу: /start`
+      : `Здравствуйте, ${p.ownerName}! 👋 Теперь заказы Qonaq будут приходить сюда.
+Ваша карточка «${p.title.ru.replace(/[«»]/g, "")}» показывается китайским туристам.
+
+Подключить другого хозяина: /start`,
+  });
+}
+
+/** One-tap linking without a deep link: the bot lists the village's hosts as buttons. */
+async function askWhoAreYou(chatId: number) {
+  const rows = db.providers().map((p) => [
+    {
+      text: `${p.emoji} ${p.ownerName} · ${TYPE_LABEL[p.type][p.hostLang]}${p.telegramChatId === chatId ? " ✓" : ""}`,
+      callback_data: `link:${p.id}`,
+    },
+  ]);
+  await api("sendMessage", {
+    chat_id: chatId,
+    text:
+      "🏔️ <b>Qonaq · ауыл — бір қонақ үй</b>\nСіз қай хозяинсіз? Таңдаңыз — тапсырыстар осы чатқа келеді.\n<i>Какой вы хозяин? Выберите — заказы будут приходить в этот чат.</i>",
+    parse_mode: "HTML",
+    reply_markup: { inline_keyboard: rows },
+  });
+}
+
 async function handle(u: Update) {
-  if (u.message?.text?.startsWith("/start")) {
-    const chatId = u.message.chat.id;
-    const pid = u.message.text.split(/\s+/)[1];
+  const msg = u.message;
+  if (msg?.text) {
+    const chatId = msg.chat.id;
+    const text = msg.text.trim();
+    // "/start p-aigul" (deep link), or a pasted id / inbox URL such as "/host/p-aigul"
+    const pid = text.match(/\bp-[a-z0-9]+\b/i)?.[0];
     const p = pid ? db.provider(pid) : undefined;
-    if (p) {
-      db.setProviderChat(p.id, chatId);
-      const kk = p.hostLang === "kk";
-      await api("sendMessage", {
-        chat_id: chatId,
-        text: kk
-          ? `Сәлем, ${p.ownerName}! 👋 Енді Qonaq тапсырыстары осында келеді.\n«${p.title.kk.replace(/[«»]/g, "")}» карточкаңыз қытай туристеріне көрсетіліп тұр.`
-          : `Здравствуйте, ${p.ownerName}! 👋 Теперь заказы Qonaq будут приходить сюда.\nВаша карточка «${p.title.ru.replace(/[«»]/g, "")}» показывается китайским туристам.`,
-      });
-    } else {
-      await api("sendMessage", {
-        chat_id: chatId,
-        text: "Qonaq · ауыл — один отель.\nОткройте ссылку из приложения хозяина, чтобы привязать свой гостевой дом / Хозяин қосымшасындағы сілтемені ашыңыз.",
-      });
-    }
+    if (p) return linkHost(chatId, p);
+    if (text.startsWith("/start") || !isLinked(chatId)) return askWhoAreYou(chatId);
+    // A linked host wrote free text: orders come here; there is nothing to answer yet.
+    const host = db.providers().find((x) => x.telegramChatId === chatId)!;
+    await api("sendMessage", {
+      chat_id: chatId,
+      text:
+        host.hostLang === "kk"
+          ? "✅ Бот қосулы. Жаңа тапсырыс келгенде осында хабарлаймын, «Қабылдау» немесе «Бас тарту» батырмасын басыңыз.\nБасқа хозяинді қосу: /start"
+          : "✅ Бот подключён. Когда придёт заказ, я напишу сюда — нажмите «Принять» или «Отказаться».\nПодключить другого хозяина: /start",
+    });
     return;
   }
+
   const cq = u.callback_query;
-  if (cq?.data) {
-    const [act, bookingId, pid] = cq.data.split(":");
-    const status = act === "ok" ? "confirmed" : "declined";
-    const r = applyStatus(bookingId, pid, status);
-    const b = r?.booking;
-    if (r?.takenBy) notifyBooking(r.booking, [r.takenBy]).catch(() => {});
-    const p = db.provider(pid);
-    const kk = p?.hostLang !== "ru";
-    const note = !b
-      ? "—"
-      : !r?.changed
-        ? kk
-          ? "ℹ️ Бұл тапсырыс басқа хозяинге берілген."
-          : "ℹ️ Этот заказ уже передан другому хозяину."
-        : status === "confirmed"
+  if (!cq?.data) return;
+  const [act, a, b2] = cq.data.split(":");
+
+  if (act === "link") {
+    const p = db.provider(a);
+    const chatId = cq.message?.chat.id;
+    await api("answerCallbackQuery", { callback_query_id: cq.id, text: p ? `✓ ${p.ownerName}` : "—" }).catch(() => {});
+    if (p && chatId) await linkHost(chatId, p);
+    return;
+  }
+  if (act !== "ok" && act !== "no") return;
+
+  const bookingId = a;
+  const pid = b2;
+  const status = act === "ok" ? "confirmed" : "declined";
+  const r = applyStatus(bookingId, pid, status);
+  const b = r?.booking;
+  if (r?.takenBy) notifyBooking(r.booking, [r.takenBy]).catch(() => {});
+  const p = db.provider(pid);
+  const kk = p?.hostLang !== "ru";
+  const note = !b
+    ? kk
+      ? "ℹ️ Бұл тапсырыс енді жоқ (демо қайта басталды)."
+      : "ℹ️ Этого заказа больше нет (демо перезапущено)."
+    : !r?.changed
+      ? kk
+        ? "ℹ️ Бұл тапсырыс басқа хозяинге берілген."
+        : "ℹ️ Этот заказ уже передан другому хозяину."
+      : status === "confirmed"
         ? kk
           ? "✅ Сіз қабылдадыңыз. Турист хабарландыру алды."
           : "✅ Вы приняли заказ. Турист получил уведомление."
         : kk
           ? "❌ Сіз бас тарттыңыз. Qonaq басқа хозяин іздейді."
           : "❌ Вы отказались. Qonaq подберёт другого хозяина.";
-    await api("answerCallbackQuery", { callback_query_id: cq.id, text: note.slice(0, 190) }).catch(() => {});
-    if (cq.message && b && p) {
-      await api("editMessageText", {
-        chat_id: cq.message.chat.id,
-        message_id: cq.message.message_id,
-        text: `${orderText(b, p, b.items.filter((i) => i.providerId === pid))}\n\n${note}`,
-        parse_mode: "HTML",
-      }).catch(() => {});
-    }
+  await api("answerCallbackQuery", { callback_query_id: cq.id, text: note.slice(0, 190) }).catch(() => {});
+  if (cq.message && b && p) {
+    await api("editMessageText", {
+      chat_id: cq.message.chat.id,
+      message_id: cq.message.message_id,
+      text: `${orderText(b, p, b.items.filter((i) => i.providerId === pid))}
+
+${note}`,
+      parse_mode: "HTML",
+    }).catch(() => {});
+  } else if (cq.message && !b) {
+    await api("editMessageReplyMarkup", { chat_id: cq.message.chat.id, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
   }
 }
 

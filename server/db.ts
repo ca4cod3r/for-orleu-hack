@@ -48,7 +48,7 @@ export const db = {
     save();
     emit({ type: "provider", providerId: p.id });
   },
-  setProviderChat(id: string, chatId: number) {
+  setProviderChat(id: string, chatId: number | undefined) {
     const p = data.providers.find((x) => x.id === id);
     if (!p) return;
     p.telegramChatId = chatId;

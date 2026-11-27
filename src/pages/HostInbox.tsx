@@ -29,6 +29,7 @@ const T = {
     day: (d: number) => `${d}-күн`,
     tg: "📲 Telegram-ға қосу",
     tgOn: "✓ Telegram қосылған",
+    tgRelink: "қайта қосу",
   },
   ru: {
     online: "через Qonaq",
@@ -50,6 +51,7 @@ const T = {
     day: (d: number) => `день ${d}`,
     tg: "📲 Получать в Telegram",
     tgOn: "✓ Telegram подключён",
+    tgRelink: "перепривязать",
   },
 };
 
@@ -138,7 +140,12 @@ export default function HostInbox() {
               {tg?.enabled && (
                 <div className="mt-1.5">
                   {p.telegramLinked ? (
-                    <span className="text-[12px] font-semibold text-sky-700">{t.tgOn}</span>
+                    <span className="text-[12px] font-semibold text-sky-700">
+                      {t.tgOn} ·{" "}
+                      <a href={`https://t.me/${tg.username}?start=${p.id}`} target="_blank" rel="noreferrer" className="font-normal underline">
+                        {t.tgRelink}
+                      </a>
+                    </span>
                   ) : (
                     <a
                       href={`https://t.me/${tg.username}?start=${p.id}`}
