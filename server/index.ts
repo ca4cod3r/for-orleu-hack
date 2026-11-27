@@ -5,6 +5,7 @@ import type { Booking, Provider } from "../shared/types.js";
 import { PROVIDER_TYPES } from "../shared/types.js";
 import { db, events, newId } from "./db.js";
 import { aiEngine, createListing, planTrip, type ChatTurn, type ListingDraft } from "./ai.js";
+import { notifyBooking, startTelegram, telegramInfo } from "./telegram.js";
 
 try {
   process.loadEnvFile();
@@ -17,16 +18,22 @@ app.use(express.json({ limit: "1mb" }));
 
 const today = () => new Date().toISOString().slice(0, 10);
 
+/** Strip private fields before sending a provider to the browser. */
+function pub(p: Provider): Provider {
+  const { telegramChatId, ...rest } = p;
+  return { ...rest, telegramLinked: Boolean(telegramChatId) };
+}
+
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, engine: aiEngine(), today: today() });
+  res.json({ ok: true, engine: aiEngine(), today: today(), telegram: telegramInfo() });
 });
 
 /* ── Providers ── */
-app.get("/api/providers", (_req, res) => res.json(db.providers()));
+app.get("/api/providers", (_req, res) => res.json(db.providers().map(pub)));
 app.get("/api/providers/:id", (req, res) => {
   const p = db.provider(req.params.id);
   if (!p) return res.status(404).json({ error: "not found" });
-  res.json(p);
+  res.json(pub(p));
 });
 
 app.post("/api/listing/draft", async (req, res) => {
@@ -42,8 +49,9 @@ app.post("/api/providers", (req, res) => {
   if (!draft || !PROVIDER_TYPES.includes(draft.type) || !draft.title?.zh) {
     return res.status(400).json({ error: "invalid draft" });
   }
+  const { telegramChatId: _ignored, telegramLinked: _ignored2, ...clean } = draft as Provider;
   const p: Provider = {
-    ...draft,
+    ...clean,
     id: newId("p"),
     phone: String(req.body?.phone ?? "+7 700 000 00 00"),
     priceKzt: Math.max(0, Math.round(Number(draft.priceKzt) || 0)),
@@ -51,7 +59,7 @@ app.post("/api/providers", (req, res) => {
     createdAt: new Date().toISOString(),
   };
   db.addProvider(p);
-  res.json(p);
+  res.json(pub(p));
 });
 
 /* ── Trip planning & bookings ── */
@@ -81,14 +89,17 @@ app.get("/api/bookings", (_req, res) => res.json(db.bookings()));
 app.get("/api/bookings/:id", (req, res) => {
   const b = db.booking(req.params.id);
   if (!b) return res.status(404).json({ error: "not found" });
-  res.json({ booking: b, providers: b.items.map((i) => db.provider(i.providerId)).filter(Boolean) });
+  const providers = b.items.map((i) => db.provider(i.providerId)).filter((p): p is Provider => Boolean(p));
+  res.json({ booking: b, providers: Array.from(new Set(providers)).map(pub) });
 });
 
 app.post("/api/bookings/:id/book", (req, res) => {
   const b = db.booking(req.params.id);
   if (!b) return res.status(404).json({ error: "not found" });
+  const first = b.status !== "booked";
   b.status = "booked";
   db.upsertBooking(b);
+  if (first) notifyBooking(b).catch(() => {});
   res.json(b);
 });
 
@@ -170,6 +181,7 @@ if (fs.existsSync(dist)) {
 }
 
 const port = Number(process.env.PORT) || 3001;
+startTelegram();
 app.listen(port, () => {
   console.log(`[qonaq] api on http://localhost:${port} · AI engine: ${aiEngine()}`);
 });

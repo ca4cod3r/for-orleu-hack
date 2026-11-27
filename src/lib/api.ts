@@ -21,7 +21,8 @@ export interface ChatTurn {
 }
 
 export const api = {
-  health: () => req<{ ok: boolean; engine: Engine; today: string }>("/api/health"),
+  health: () =>
+    req<{ ok: boolean; engine: Engine; today: string; telegram: { enabled: boolean; username: string } }>("/api/health"),
   providers: () => req<Provider[]>("/api/providers"),
   provider: (id: string) => req<Provider>(`/api/providers/${id}`),
   draftListing: (transcript: string, hostLang: "kk" | "ru") =>

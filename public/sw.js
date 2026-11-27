@@ -1,8 +1,19 @@
 // Qonaq service worker: keeps the app shell and trip packs available offline (Kolsay has no stable signal).
-const CACHE = "qonaq-v1";
+const CACHE = "qonaq-v2";
+
+// Precache the shell AND the hashed build assets referenced by index.html,
+// so the very first visit is enough to work offline later.
+async function precache() {
+  const c = await caches.open(CACHE);
+  const res = await fetch("/", { cache: "no-store" });
+  const html = await res.clone().text();
+  await c.put("/", res);
+  const assets = Array.from(new Set(html.match(/\/assets\/[^"')\s]+/g) || []));
+  await c.addAll([...assets, "/manifest.webmanifest", "/icon.svg"]);
+}
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/manifest.webmanifest", "/icon.svg"])));
+  e.waitUntil(precache());
   self.skipWaiting();
 });
 

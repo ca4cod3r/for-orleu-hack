@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import type { Booking, BookingItem, Provider } from "../../shared/types";
 import { formatKzt } from "../../shared/types";
 import { addDays, api, chime, fmtDate, isEmbed, useServerEvents } from "../lib/api";
+import { useTelegram } from "../lib/useTelegram";
 import { Phone, ProviderCard } from "../components/ui";
 
 type HL = "kk" | "ru";
@@ -22,6 +23,8 @@ const T = {
     card: "Туристер көретін карточка",
     pay: "Төлем",
     day: (d: number) => `${d}-күн`,
+    tg: "📲 Telegram-ға қосу",
+    tgOn: "✓ Telegram қосылған",
   },
   ru: {
     online: "через Qonaq",
@@ -37,6 +40,8 @@ const T = {
     card: "Карточка, которую видят туристы",
     pay: "Оплата",
     day: (d: number) => `день ${d}`,
+    tg: "📲 Получать в Telegram",
+    tgOn: "✓ Telegram подключён",
   },
 };
 
@@ -77,13 +82,15 @@ export default function HostInbox() {
   }, [id]);
 
   useEffect(load, [load]);
-  useServerEvents((e) => {
-    if (e.type === "booking" || e.type === "status") load();
+  useServerEvents(() => {
+    load();
+    api.provider(id).then(setP).catch(() => {});
   });
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
   }, [orders.length]);
 
+  const tg = useTelegram();
   const t = T[lang];
   const locale = lang === "kk" ? "kk-KZ" : "ru-RU";
 
@@ -119,6 +126,22 @@ export default function HostInbox() {
               <button onClick={() => setShowCard((s) => !s)} className="mt-1 text-[12px] font-semibold text-wa-head underline">
                 {t.card} {showCard ? "▲" : "▼"}
               </button>
+              {tg?.enabled && (
+                <div className="mt-1.5">
+                  {p.telegramLinked ? (
+                    <span className="text-[12px] font-semibold text-sky-700">{t.tgOn}</span>
+                  ) : (
+                    <a
+                      href={`https://t.me/${tg.username}?start=${p.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-block rounded-full bg-sky-500 px-3 py-1 text-[12px] font-bold text-white"
+                    >
+                      {t.tg}
+                    </a>
+                  )}
+                </div>
+              )}
               {showCard && (
                 <div className="mt-2 space-y-2">
                   <ProviderCard p={p} lang="zh" compact />

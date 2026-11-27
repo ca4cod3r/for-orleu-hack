@@ -5,13 +5,17 @@ import type { BookingItem, Provider, TripPlan } from "../shared/types.js";
 import { PROVIDER_TYPES, itemPrice } from "../shared/types.js";
 
 const MODEL = "claude-opus-5-5";
+type Effort = "low" | "medium" | "high";
+/** QONAQ_EFFORT=low|medium|high — low keeps on-stage answers fast. */
+const EFFORT: Effort = (["low", "medium", "high"] as const).find((e) => e === process.env.QONAQ_EFFORT) ?? "low";
 
 export type Engine = "claude" | "demo";
 
 let client: Anthropic | null = null;
 export function aiEngine(): Engine {
   if (!process.env.ANTHROPIC_API_KEY) return "demo";
-  client ??= new Anthropic();
+  // Stage-friendly limits: one retry, 60 s cap, then the demo engine takes over.
+  client ??= new Anthropic({ maxRetries: 1, timeout: 60_000 });
   return "claude";
 }
 
@@ -19,7 +23,7 @@ async function structured<S extends z.ZodType>(
   schema: S,
   system: string,
   messages: Anthropic.MessageParam[],
-  effort: "low" | "medium" | "high",
+  effort: Effort,
 ): Promise<z.infer<S> | null> {
   if (aiEngine() !== "claude" || !client) return null;
   try {
@@ -89,7 +93,7 @@ export async function createListing(transcript: string, hostLang: "kk" | "ru"): 
     ListingSchema,
     LISTING_SYSTEM,
     [{ role: "user", content: `Host language: ${hostLang === "kk" ? "Kazakh" : "Russian"}\nTranscript:\n${transcript}` }],
-    "low",
+    EFFORT,
   );
   if (out) {
     return {
@@ -191,7 +195,7 @@ export async function planTrip(
     role: t.role === "tourist" ? "user" : "assistant",
     content: t.text,
   }));
-  const out = await structured(PlanSchema, plannerSystem(today, providers), messages, "medium");
+  const out = await structured(PlanSchema, plannerSystem(today, providers), messages, EFFORT);
   if (out) {
     const plan = finalizePlan(
       {

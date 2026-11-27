@@ -48,6 +48,13 @@ export const db = {
     save();
     emit({ type: "provider", providerId: p.id });
   },
+  setProviderChat(id: string, chatId: number) {
+    const p = data.providers.find((x) => x.id === id);
+    if (!p) return;
+    p.telegramChatId = chatId;
+    save();
+    emit({ type: "provider", providerId: id });
+  },
   bookings: () => data.bookings,
   booking: (id: string) => data.bookings.find((b) => b.id === id),
   upsertBooking(b: Booking) {
@@ -66,7 +73,9 @@ export const db = {
     return b;
   },
   reset() {
+    const chats = new Map(data.providers.map((p) => [p.id, p.telegramChatId]));
     data = fresh();
+    for (const p of data.providers) if (chats.get(p.id)) p.telegramChatId = chats.get(p.id);
     save();
     emit({ type: "booking" });
   },

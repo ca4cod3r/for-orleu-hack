@@ -23,6 +23,10 @@ export interface Provider {
   xhsPost: string;
   tags: string[];
   createdAt: string;
+  /** Telegram chat linked via /start <providerId> */
+  telegramChatId?: number;
+  /** public flag: host linked a Telegram chat (chat id itself is never sent to clients) */
+  telegramLinked?: boolean;
   /** original voice/text transcript from onboarding */
   source?: string;
 }
