@@ -16,8 +16,14 @@ export type Engine = "claude" | "demo";
 let client: Anthropic | null = null;
 export function aiEngine(): Engine {
   // Hosting dashboards often keep a trailing newline/space from copy-paste; that breaks the HTTP header.
-  const apiKey = process.env.ANTHROPIC_API_KEY?.trim().replace(/^["']|["']$/g, "");
+  // Keys are [A-Za-z0-9_-] only, so drop anything else (newlines mid-key, zero-width chars, quotes).
+  const raw = process.env.ANTHROPIC_API_KEY ?? "";
+  const apiKey = raw.replace(/[^A-Za-z0-9_-]/g, "");
   if (!apiKey) return "demo";
+  if (!client) {
+    const dropped = raw.length - apiKey.length;
+    console.log(`[ai] key loaded: ${apiKey.length} chars${dropped ? `, removed ${dropped} stray character(s)` : ""}`);
+  }
   // Stage-friendly limits: one retry, 60 s cap, then the demo engine takes over.
   client ??= new Anthropic({ apiKey, maxRetries: 1, timeout: 60_000 });
   return "claude";

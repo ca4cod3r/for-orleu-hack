@@ -223,7 +223,7 @@ async function loop() {
 }
 
 export async function startTelegram() {
-  token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim().replace(/^["']|["']$/g, "");
+  token = (process.env.TELEGRAM_BOT_TOKEN ?? "").replace(/[^A-Za-z0-9:_-]/g, "");
   if (!token) return;
   try {
     const me = await api<{ username: string }>("getMe");
