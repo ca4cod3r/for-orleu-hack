@@ -5,7 +5,8 @@ import type { Booking, BookingItem, Provider, TripPlan } from "../shared/types.j
 import { PROVIDER_TYPES, itemPrice } from "../shared/types.js";
 import { translitName } from "../shared/translit.js";
 
-const MODEL = "claude-opus-5-5";
+/** QONAQ_MODEL overrides the model (e.g. claude-sonnet-5-5 for faster on-stage answers). */
+const MODEL = process.env.QONAQ_MODEL?.trim() || "claude-opus-5-5";
 type Effort = "low" | "medium" | "high";
 /** QONAQ_EFFORT=low|medium|high — low keeps on-stage answers fast. */
 const EFFORT: Effort = (["low", "medium", "high"] as const).find((e) => e === process.env.QONAQ_EFFORT) ?? "low";
@@ -27,6 +28,7 @@ async function structured<S extends z.ZodType>(
   effort: Effort,
 ): Promise<z.infer<S> | null> {
   if (aiEngine() !== "claude" || !client) return null;
+  const t0 = Date.now();
   try {
     const res = await client.messages.parse({
       model: MODEL,
@@ -35,6 +37,7 @@ async function structured<S extends z.ZodType>(
       messages,
       output_config: { effort, format: zodOutputFormat(schema) },
     });
+    console.log(`[ai] ${MODEL} ${effort}: ${Date.now() - t0} ms, in ${res.usage.input_tokens} / out ${res.usage.output_tokens} tokens`);
     if (res.stop_reason === "refusal" || res.stop_reason === "max_tokens") {
       console.warn(`[ai] stop_reason=${res.stop_reason}, falling back to demo engine`);
       return null;
@@ -78,7 +81,7 @@ const LISTING_SYSTEM = `You help small rural tourism providers in Kazakhstan (gu
 The host dictated a short voice message in Kazakh or Russian (speech-to-text, may contain recognition errors). Turn it into a listing.
 
 Rules:
-- Use only facts the host stated. Do not invent prices, amenities, distances or capacity. If the price is missing, set price_kzt to 0. If capacity is missing, use a modest typical value (stay 4, horse 6, food 8, transfer 4, guide 8, yurt 4).
+- Use only facts the host stated, in every language and in the post. Do not invent prices, amenities, food, views, distances or closeness to the lakes, or capacity. Translate faithfully: шай/чай is tea (茶), not milk tea, unless the host said milk (сүт/молоко). It is fine to say the place is in Saty village (萨特村). If the price is missing, set price_kzt to 0. If capacity is missing, use a modest typical value (stay 4, horse 6, food 8, transfer 4, guide 8, yurt 4).
 - "мың" / "тысяч" means ×1000. Prices are in tenge (KZT).
 - unit: stay/yurt → "night"; horse/food → "person"; transfer → "trip"; guide → "day", unless the host says otherwise.
 - host_lang is not needed; owner_name is the person's first name as spoken (Cyrillic).
@@ -139,8 +142,6 @@ const PlanSchema = z.object({
       qty: z.number(),
       title_zh: z.string(),
       note_zh: z.string(),
-      note_ru: z.string(),
-      note_kk: z.string(),
     }),
   ),
   reply_zh: z.string(),
@@ -179,9 +180,9 @@ Rules:
 - Include a transfer from Almaty (day 1 morning) and back (last day) when the tourist is coming from Almaty or doesn't say how they arrive: one item per direction, qty 1.
 - qty: night → number of nights at that place; person → number of people taking part; trip → 1 per direction; day → number of guide days.
 - day is 1-based within the trip; time is "HH:MM" 24h. Order items by day and time. Make the schedule realistic (Almaty→Saty is ~4.5 h; horse trip to Kaindy ~3 h; dinner at 19:00).
-- title_zh: short Chinese title of the item. note_zh: one sentence for the tourist.
-- note_ru and note_kk: what the host must do, written to the host in Russian and in Kazakh (Cyrillic): who is coming, how many people, when, and any special requests (diet, children, beginners). Keep it to 1–2 sentences.
-- reply_zh: a friendly, concise reply in Chinese (3–5 sentences) that explains the plan and confirms any special requests you passed to hosts. No flag emoji. Do NOT state the total price or any sums; the app shows prices itself.
+- title_zh: short Chinese title of the item. note_zh: one short sentence for the tourist.
+- Special requests (diet, children, beginners, elderly) are passed on to the hosts automatically after you answer; mention in reply_zh which ones you passed on. Never promise anything a host's catalog entry does not offer.
+- reply_zh: a warm, concise reply in Chinese, 2–3 short sentences: the plan in brief, plus which special requests were passed on to hosts (only if the tourist made any; otherwise say nothing about requests). Do not repeat every time and detail; the plan card shows them. No flag emoji. Do NOT state the total price or any sums; the app shows prices itself.
 - reply_ru: the same reply translated into Russian (shown to Kazakh jury/hosts as a subtitle).
 - summary_ru: one sentence in Russian summarizing the request for the village coordinator.
 - If the tourist's latest message changes the plan, return the full updated plan.`;
@@ -192,11 +193,86 @@ export interface ChatTurn {
   text: string;
 }
 
+export interface HostNote {
+  providerId: string;
+  day: number;
+  time: string;
+  noteRu: string;
+  noteKk: string;
+}
+
+/** dd.mm of trip day N. */
+function tripDate(dateFrom: string, day: number) {
+  const d = new Date(dateFrom + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + day - 1);
+  return `${String(d.getUTCDate()).padStart(2, "0")}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+/** Instant, factual host note so an order is never empty while Claude writes the personal one. */
+function templateNote(it: BookingItem, p: Provider, party: number, dateFrom: string): { ru: string; kk: string } {
+  const when = `${tripDate(dateFrom, it.day)}, ${it.time}`;
+  const lunch = Number(it.time.slice(0, 2)) < 16;
+  const what: Record<Provider["type"], { ru: string; kk: string }> = {
+    stay: { ru: `заселение на ${it.qty} ноч.`, kk: `${it.qty} түнге орналасу` },
+    yurt: { ru: `ночёвка в юрте, ${it.qty} ноч.`, kk: `киіз үйде ${it.qty} түн` },
+    food: lunch ? { ru: `обед на ${it.qty} чел.`, kk: `түскі ас, ${it.qty} адам` } : { ru: `ужин на ${it.qty} чел.`, kk: `кешкі ас, ${it.qty} адам` },
+    horse: { ru: `конная прогулка, ${it.qty} чел.`, kk: `атпен серуен, ${it.qty} адам` },
+    transfer: { ru: "трансфер", kk: "трансфер" },
+    guide: { ru: `гид на ${it.qty} дн.`, kk: `${it.qty} күнге гид` },
+  };
+  const w = what[p.type];
+  const end = (x: string) => (x.endsWith(".") ? x : x + ".");
+  return { ru: end(`${party} гостя(ей) из Китая, ${when}: ${w.ru}`), kk: end(`Қытайдан ${party} қонақ, ${when}: ${w.kk}`) };
+}
+
+const NotesSchema = z.object({
+  notes: z.array(z.object({ index: z.number(), note_ru: z.string(), note_kk: z.string() })),
+});
+
+const NOTES_SYSTEM = `You are Qonaq, the coordinator of Saty village (Kolsay / Kaindy lakes, Kazakhstan). A Chinese tourist group has a trip plan; each item is served by a local host. For every item write the host's part of the order: note_ru in Russian and note_kk in Kazakh (Cyrillic, natural rural Kazakh).
+- 1–2 short sentences, addressed to the host: who is coming (from China), how many people, the date and time, what exactly to do.
+- Add only the special requests from the tourist's messages that matter to THIS host: diet for those who feed guests (food, stay, yurt); children, elderly or beginners for horse rides and guides; pick-up details for transfers. Never invent requests the tourist did not make.
+- Return one entry per item, using the item's index.`;
+
+/** Phase 2: personal kk/ru notes for each host. Runs in the background while the tourist reads the plan. */
+async function writeHostNotes(conversation: ChatTurn[], plan: TripPlan, providers: Provider[]): Promise<HostNote[] | null> {
+  // Snapshot: booking items may change (decline → replacement) while Claude is writing.
+  const keys = plan.items.map((it) => ({ providerId: it.providerId, day: it.day, time: it.time }));
+  const items = plan.items.map((it, index) => {
+    const p = providers.find((x) => x.id === it.providerId)!;
+    return {
+      index,
+      host: p.ownerName,
+      service: p.title.ru,
+      type: p.type,
+      date: tripDate(plan.dateFrom, it.day),
+      time: it.time,
+      qty: `${it.qty} × ${p.unit}`,
+      for_tourist_zh: it.noteZh,
+    };
+  });
+  const request = conversation.filter((t) => t.role === "tourist").map((t) => t.text).join("\n");
+  const out = await structured(
+    NotesSchema,
+    NOTES_SYSTEM,
+    [{ role: "user", content: `Tourist messages (Chinese):\n${request}\n\nParty size: ${plan.partySize}, nights: ${plan.nights}.\nItems (JSON):\n${JSON.stringify(items)}` }],
+    EFFORT,
+  );
+  if (!out) return null;
+  return out.notes
+    .filter((n) => keys[n.index] && n.note_ru.trim() && n.note_kk.trim())
+    .map((n) => ({
+      ...keys[n.index],
+      noteRu: noFlags(n.note_ru),
+      noteKk: noFlags(n.note_kk),
+    }));
+}
+
 export async function planTrip(
   conversation: ChatTurn[],
   providers: Provider[],
   today: string,
-): Promise<{ plan: TripPlan; engine: Engine }> {
+): Promise<{ plan: TripPlan; engine: Engine; hostNotes?: Promise<HostNote[] | null> }> {
   const messages: Anthropic.MessageParam[] = conversation.map((t) => ({
     role: t.role === "tourist" ? "user" : "assistant",
     content: t.text,
@@ -220,8 +296,8 @@ export async function planTrip(
           priceKzt: 0,
           titleZh: noFlags(i.title_zh),
           noteZh: noFlags(i.note_zh),
-          noteRu: i.note_ru,
-          noteKk: i.note_kk,
+          noteRu: "",
+          noteKk: "",
           status: "pending",
         })),
         totalKzt: 0,
@@ -229,7 +305,14 @@ export async function planTrip(
       providers,
       today,
     );
-    if (plan.items.length > 0) return { engine: "claude", plan };
+    if (plan.items.length > 0) {
+      for (const it of plan.items) {
+        const t = templateNote(it, providers.find((p) => p.id === it.providerId)!, plan.partySize, plan.dateFrom);
+        it.noteRu = t.ru;
+        it.noteKk = t.kk;
+      }
+      return { engine: "claude", plan, hostNotes: writeHostNotes(conversation, plan, providers) };
+    }
   }
   const lastTourist = conversation.filter((t) => t.role === "tourist").map((t) => t.text).join("\n");
   return { engine: "demo", plan: demoPlan(lastTourist, providers, today) };

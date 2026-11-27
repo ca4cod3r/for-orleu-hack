@@ -5,7 +5,7 @@ import os from "node:os";
 import type { Booking, Provider } from "../shared/types.js";
 import { PROVIDER_TYPES } from "../shared/types.js";
 import { db, events, newId } from "./db.js";
-import { aiEngine, createListing, planTrip, type ChatTurn, type ListingDraft } from "./ai.js";
+import { aiEngine, createListing, planTrip, type ChatTurn, type HostNote, type ListingDraft } from "./ai.js";
 import { notifyBooking, startTelegram, telegramInfo } from "./telegram.js";
 import { applyStatus } from "./booking.js";
 
@@ -91,7 +91,7 @@ app.post("/api/plan", async (req, res) => {
   // the API requires the first message to be from the user
   while (conversation[0]?.role !== "tourist") conversation.shift();
 
-  const { plan, engine } = await planTrip(conversation, db.providers(), today());
+  const { plan, engine, hostNotes } = await planTrip(conversation, db.providers(), today());
   const existing = req.body?.bookingId ? db.booking(String(req.body.bookingId)) : undefined;
   const booking: Booking = {
     id: existing && existing.status === "draft" ? existing.id : newId("b"),
@@ -102,8 +102,35 @@ app.post("/api/plan", async (req, res) => {
     ...plan,
   };
   db.upsertBooking(booking);
+  if (hostNotes) attachHostNotes(booking.id, hostNotes);
+  else noteJobs.delete(booking.id);
   res.json({ booking, engine });
 });
+
+/* Host notes are written by Claude in the background (phase 2); the latest plan revision wins. */
+const noteJobs = new Map<string, { gen: number; done: Promise<void> }>();
+let noteGen = 0;
+function attachHostNotes(bookingId: string, job: Promise<HostNote[] | null>) {
+  const gen = ++noteGen;
+  const done = job
+    .then((notes) => {
+      if (!notes?.length || noteJobs.get(bookingId)?.gen !== gen) return;
+      const b = db.booking(bookingId);
+      if (!b) return;
+      for (const n of notes) {
+        const it = b.items.find((i) => i.providerId === n.providerId && i.day === n.day && i.time === n.time && !i.replaces);
+        if (it) {
+          it.noteRu = n.noteRu;
+          it.noteKk = n.noteKk;
+        }
+      }
+      db.upsertBooking(b);
+    })
+    .catch((e) => console.error("[ai] host notes failed:", e));
+  noteJobs.set(bookingId, { gen, done });
+}
+const notesReady = (id: string, maxMs = 20_000) =>
+  Promise.race([noteJobs.get(id)?.done ?? Promise.resolve(), new Promise<void>((r) => setTimeout(r, maxMs))]);
 
 app.get("/api/bookings", (_req, res) => res.json(db.bookings()));
 app.get("/api/bookings/:id", (req, res) => {
@@ -119,7 +146,8 @@ app.post("/api/bookings/:id/book", (req, res) => {
   const first = b.status !== "booked";
   b.status = "booked";
   db.upsertBooking(b);
-  if (first) notifyBooking(b).catch(() => {});
+  // Telegram gets the personal notes if Claude is still writing them (capped wait).
+  if (first) notesReady(b.id).then(() => notifyBooking(db.booking(b.id) ?? b)).catch(() => {});
   res.json(b);
 });
 

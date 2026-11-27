@@ -146,13 +146,7 @@ export default function Trip() {
             ),
           )}
 
-          {loading && (
-            <Bubble side="left">
-              <div className="flex items-center gap-2 text-stone-500">
-                <TypingDots /> 正在联系村里的家庭… {subs && <span className="text-xs">(собираю пакет)</span>}
-              </div>
-            </Bubble>
-          )}
+          {loading && <PlanningSteps subs={subs} families={providers.length} />}
 
           {booking && !loading && booking.items.length > 0 && <PlanCard booking={booking} byId={byId} subs={subs} />}
 
@@ -269,6 +263,42 @@ export default function Trip() {
         </div>
       </div>
     </Phone>
+  );
+}
+
+/** What the coordinator is doing while Claude plans (≈10–15 s), so the wait reads as work, not lag. */
+function PlanningSteps({ subs, families }: { subs: boolean; families: number }) {
+  const steps = [
+    { at: 0, zh: "读懂您的需求", ru: "читаю запрос" },
+    { at: 2500, zh: `查看村里${families || ""}户人家的空位`, ru: `проверяю ${families || ""} семей села` },
+    { at: 6000, zh: "安排日程和路线", ru: "составляю расписание" },
+    { at: 10000, zh: "核对价格，准备给主人的订单", ru: "сверяю цены и заказы хозяевам" },
+  ];
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const t0 = Date.now();
+    const id = setInterval(() => setElapsed(Date.now() - t0), 250);
+    return () => clearInterval(id);
+  }, []);
+  const current = steps.filter((s) => elapsed >= s.at).length - 1;
+  return (
+    <Bubble side="left">
+      <ul className="space-y-1.5" aria-live="polite">
+        {steps.slice(0, current + 1).map((s, i) => (
+          <li key={i} className="animate-pop flex items-center gap-2">
+            {i < current ? (
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-steppe-600 text-[10px] font-bold text-white">✓</span>
+            ) : (
+              <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-steppe-100 border-t-steppe-600" aria-hidden />
+            )}
+            <span className={i < current ? "text-stone-400" : "text-stone-700"}>
+              {s.zh}
+              {subs && <span className="ml-1 text-xs italic text-stone-400">· {s.ru}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Bubble>
   );
 }
 

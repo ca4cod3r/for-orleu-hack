@@ -152,7 +152,8 @@ export default function HostNew() {
     setErr("");
     setStep(0);
     // Walk the visible steps while the request runs; never finish faster than the animation.
-    const ticker = setInterval(() => setStep((s) => Math.min(s + 1, 2)), 550);
+    // Claude takes ~10 s here, the demo engine is instant, so pace the steps to match.
+    const ticker = setInterval(() => setStep((s) => Math.min(s + 1, 2)), engine === "claude" ? 3500 : 550);
     const minWait = new Promise((r) => setTimeout(r, 1700));
     try {
       const [{ draft }] = await Promise.all([api.draftListing(text, lang), minWait]);

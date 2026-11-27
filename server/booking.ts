@@ -41,6 +41,8 @@ export function applyStatus(bookingId: string, providerId: string, status: ItemS
     if (alt && from) {
       takenBy = alt.id;
       const isBed = alt.type === "stay" || alt.type === "yurt";
+      // Notes address the host by name ("Айгүл, к вам…"); the new host must see their own name.
+      const swap = (s: string, a: string, z: string) => (a && s ? s.split(a).join(z) : s);
       for (const it of mine) {
         it.replacedBy = alt.id;
         const qty = qtyFor(alt, b, it.qty);
@@ -49,7 +51,10 @@ export function applyStatus(bookingId: string, providerId: string, status: ItemS
           providerId: alt.id,
           // beds are titled by the place; activities keep their own title (e.g. outbound vs return transfer)
           titleZh: isBed ? alt.title.zh : it.titleZh,
-          noteZh: it.noteZh.split(translitName(from.ownerName)).join(translitName(alt.ownerName)),
+          // Claude may write names in characters (艾古丽), so a bed swap shows the new place's own description.
+          noteZh: isBed ? alt.description.zh : swap(it.noteZh, translitName(from.ownerName), translitName(alt.ownerName)),
+          noteRu: swap(it.noteRu ?? "", from.ownerName, alt.ownerName),
+          noteKk: swap(it.noteKk ?? "", from.ownerName, alt.ownerName),
           qty,
           priceKzt: itemPrice(alt, qty),
           status: "pending",
