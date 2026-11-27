@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@theme {
+  --color-steppe-50: #f0fdfa;
+  --color-steppe-100: #ccfbf1;
+  --color-steppe-200: #99f6e4;
+  --color-steppe-500: #14b8a6;
+  --color-steppe-600: #0d9488;
+  --color-steppe-700: #0f766e;
+  --color-steppe-800: #115e59;
+  --color-steppe-900: #134e4a;
+  --color-sand-50: #fdfaf3;
+  --color-sand-100: #f8f0dc;
+  --color-sand-200: #efdfb6;
+  --color-sun-400: #fbbf24;
+  --color-sun-500: #f59e0b;
+  --color-wa-bg: #efeae2;
+  --color-wa-out: #d9fdd3;
+  --color-wa-head: #075e54;
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-sand-50);
+  color: #1c1917;
+  -webkit-font-smoothing: antialiased;
+}
+
+.ornament {
+  background-image: radial-gradient(circle at 1px 1px, rgb(15 118 110 / 0.12) 1px, transparent 0);
+  background-size: 18px 18px;
+}
+
+@keyframes pop {
+  0% {
+    transform: scale(0.96);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.animate-pop {
+  animation: pop 0.25s ease-out;
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgb(239 68 68 / 0.5);
+  }
+  100% {
+    box-shadow: 0 0 0 16px rgb(239 68 68 / 0);
+  }
+}
+.animate-ring {
+  animation: pulse-ring 1.2s ease-out infinite;
+}
