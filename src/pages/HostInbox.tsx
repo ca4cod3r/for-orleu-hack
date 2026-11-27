@@ -19,6 +19,10 @@ const T = {
     decline: "Бас тарту",
     accepted: "Сіз қабылдадыңыз ✅ Турист хабарландыру алды.",
     declined: "Сіз бас тарттыңыз. Qonaq басқа хозяин іздейді.",
+    handedOver: "Сіз бас тарттыңыз. Qonaq тапсырысты басқа хозяинге берді.",
+    urgent: "Шұғыл ауыстыру",
+    urgentNote: "Басқа хозяин бас тартты, тапсырыс сізге келді.",
+    guestsWord: "қонақ",
     empty: "Әзірге тапсырыс жоқ",
     card: "Туристер көретін карточка",
     pay: "Төлем",
@@ -36,6 +40,10 @@ const T = {
     decline: "Отказаться",
     accepted: "Вы приняли заказ ✅ Турист получил уведомление.",
     declined: "Вы отказались. Qonaq подберёт другого хозяина.",
+    handedOver: "Вы отказались. Qonaq передал заказ другому хозяину.",
+    urgent: "Срочная замена",
+    urgentNote: "Другой хозяин отказался, заказ передан вам.",
+    guestsWord: "гостей",
     empty: "Пока заказов нет",
     card: "Карточка, которую видят туристы",
     pay: "Оплата",
@@ -53,6 +61,7 @@ export default function HostInbox() {
   const [lang, setLang] = useState<HL>("kk");
   const [showCard, setShowCard] = useState(false);
   const [flash, setFlash] = useState(false);
+  const [missing, setMissing] = useState(false);
   const count = useRef<number | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
 
@@ -63,7 +72,7 @@ export default function HostInbox() {
         setP(x);
         setLang(x.hostLang);
       })
-      .catch(() => {});
+      .catch(() => setMissing(true));
   }, [id]);
 
   const load = useCallback(() => {
@@ -150,16 +159,21 @@ export default function HostInbox() {
             </Msg>
           )}
 
-          {orders.length === 0 && <div className="py-6 text-center text-xs text-stone-500">{t.empty}</div>}
+          {missing && <div className="py-6 text-center text-xs text-stone-500">Хозяин не найден / Хозяин табылмады</div>}
+          {!missing && orders.length === 0 && <div className="py-6 text-center text-xs text-stone-500">{t.empty}</div>}
 
           {orders.map(({ booking: b, items }) => {
             const status = items[0]?.status ?? "pending";
+            const handedOver = items.some((i) => i.replacedBy);
+            const isSwap = items.some((i) => i.replaces);
             const total = items.reduce((s, i) => s + i.priceKzt, 0);
             return (
               <Msg key={b.id} highlight={status === "pending"}>
-                <div className="mb-1 flex items-center gap-1.5 text-[12px] font-bold uppercase tracking-wide text-emerald-700">
+                <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[12px] font-bold uppercase tracking-wide text-emerald-700">
                   🔔 {t.newOrder} · Qonaq
+                  {isSwap && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">⚡ {t.urgent}</span>}
                 </div>
+                {isSwap && status === "pending" && <div className="mb-1 text-[12px] text-amber-800">{t.urgentNote}</div>}
                 <div className="space-y-1 text-[13.5px] leading-snug text-stone-800">
                   <div>👥 {t.guests(b.partySize, b.touristName)}</div>
                   {items.map((i, k) => (
@@ -190,7 +204,7 @@ export default function HostInbox() {
                   </div>
                 ) : (
                   <div className={`mt-2 text-[12.5px] font-semibold ${status === "confirmed" ? "text-emerald-700" : "text-rose-700"}`}>
-                    {status === "confirmed" ? t.accepted : t.declined}
+                    {status === "confirmed" ? t.accepted : handedOver ? t.handedOver : t.declined}
                   </div>
                 )}
               </Msg>

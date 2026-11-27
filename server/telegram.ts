@@ -3,6 +3,7 @@
 import type { Booking, BookingItem, Provider } from "../shared/types.js";
 import { formatKzt } from "../shared/types.js";
 import { db } from "./db.js";
+import { applyStatus } from "./booking.js";
 
 const KK_MONTHS = ["қаңтар", "ақпан", "наурыз", "сәуір", "мамыр", "маусым", "шілде", "тамыз", "қыркүйек", "қазан", "қараша", "желтоқсан"];
 const RU_MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
@@ -55,10 +56,12 @@ function escapeHtml(s: string) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** Send each host with a linked Telegram chat their part of a freshly booked trip. */
-export async function notifyBooking(b: Booking) {
+/** Send each host with a linked Telegram chat their part of a booked trip (optionally only some hosts). */
+export async function notifyBooking(b: Booking, only?: string[]) {
   if (!token) return;
-  const pids = Array.from(new Set(b.items.map((i) => i.providerId)));
+  const pids = Array.from(new Set(b.items.filter((i) => i.status === "pending").map((i) => i.providerId))).filter(
+    (pid) => !only || only.includes(pid),
+  );
   await Promise.all(
     pids.map(async (pid) => {
       const p = db.provider(pid);
@@ -67,7 +70,7 @@ export async function notifyBooking(b: Booking) {
       try {
         await api("sendMessage", {
           chat_id: p.telegramChatId,
-          text: orderText(b, p, b.items.filter((i) => i.providerId === pid)),
+          text: orderText(b, p, b.items.filter((i) => i.providerId === pid && i.status === "pending")),
           parse_mode: "HTML",
           reply_markup: {
             inline_keyboard: [
@@ -117,12 +120,18 @@ async function handle(u: Update) {
   if (cq?.data) {
     const [act, bookingId, pid] = cq.data.split(":");
     const status = act === "ok" ? "confirmed" : "declined";
-    const b = db.setItemStatus(bookingId, pid, status);
+    const r = applyStatus(bookingId, pid, status);
+    const b = r?.booking;
+    if (r?.takenBy) notifyBooking(r.booking, [r.takenBy]).catch(() => {});
     const p = db.provider(pid);
     const kk = p?.hostLang !== "ru";
     const note = !b
       ? "—"
-      : status === "confirmed"
+      : !r?.changed
+        ? kk
+          ? "ℹ️ Бұл тапсырыс басқа хозяинге берілген."
+          : "ℹ️ Этот заказ уже передан другому хозяину."
+        : status === "confirmed"
         ? kk
           ? "✅ Сіз қабылдадыңыз. Турист хабарландыру алды."
           : "✅ Вы приняли заказ. Турист получил уведомление."

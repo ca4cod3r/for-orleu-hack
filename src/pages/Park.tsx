@@ -42,7 +42,11 @@ export default function Park() {
       <div className="mx-auto max-w-6xl space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            {!embed && <Logo />}
+            {!embed && (
+              <div className="hidden md:block">
+                <Logo />
+              </div>
+            )}
             <div>
               <h1 className="text-xl font-extrabold text-stone-900 md:text-2xl">Нацпарк «Көлсай көлдері» · прогноз нагрузки</h1>
               <p className="text-sm text-stone-500">14 дней вперёд: модель посещаемости и подтверждённые брони Qonaq. Обновляется в реальном времени.</p>
@@ -194,6 +198,18 @@ function Chart({
               {d.toiletsNeeded > d.toiletsNow && (
                 <text x={cx} y={yTop - 6} textAnchor="middle" fontSize="12">
                   ⚠️
+                </text>
+              )}
+              {d.qonaq > 0 && (
+                <text
+                  x={cx}
+                  y={yTop - (d.toiletsNeeded > d.toiletsNow ? 24 : 6)}
+                  textAnchor="middle"
+                  fontSize="11"
+                  fontWeight={700}
+                  fill="#44403c"
+                >
+                  +{d.qonaq} Qonaq
                 </text>
               )}
             </g>

@@ -26,6 +26,7 @@ const UI = {
     price: "Бағасы, ₸",
     cap: "Адам саны",
     noSpeech: "Бұл браузерде дауыс тану жоқ — мәтінмен жазыңыз (Chrome ұсынамыз).",
+    steps: ["Сөзді түсінемін", "4 тілге аударамын: 中文 · EN · RU · KK", "Xiaohongshu постын жазамын"],
   },
   ru: {
     title: "Подключиться к Qonaq",
@@ -41,6 +42,7 @@ const UI = {
     price: "Цена, ₸",
     cap: "Человек",
     noSpeech: "В этом браузере нет распознавания речи — напишите текстом (лучше Chrome).",
+    steps: ["Разбираю сообщение", "Перевожу на 4 языка: 中文 · EN · RU · KK", "Пишу пост для Xiaohongshu"],
   },
 };
 
@@ -73,9 +75,33 @@ export default function HostNew() {
   const [view, setView] = useState<Lang>("zh");
   const [err, setErr] = useState("");
   const rec = useRef<SpeechRec | null>(null);
+  const typer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [step, setStep] = useState(-1);
   const ui = UI[lang];
 
-  useEffect(() => () => rec.current?.stop(), []);
+  useEffect(
+    () => () => {
+      rec.current?.stop();
+      if (typer.current) clearInterval(typer.current);
+    },
+    [],
+  );
+
+  /** Type the sample out like live dictation — reads better on stage than an instant paste. */
+  function playSample() {
+    if (typer.current) clearInterval(typer.current);
+    const full = SAMPLES[lang];
+    let i = 0;
+    setText("");
+    typer.current = setInterval(() => {
+      i += 3;
+      setText(full.slice(0, i));
+      if (i >= full.length && typer.current) {
+        clearInterval(typer.current);
+        typer.current = null;
+      }
+    }, 18);
+  }
 
   function toggleMic() {
     if (listening) {
@@ -118,15 +144,25 @@ export default function HostNew() {
   async function make() {
     if (text.trim().length < 5) return;
     rec.current?.stop();
+    if (typer.current) {
+      clearInterval(typer.current);
+      typer.current = null;
+    }
     setBusy(true);
     setErr("");
+    setStep(0);
+    // Walk the visible steps while the request runs; never finish faster than the animation.
+    const ticker = setInterval(() => setStep((s) => Math.min(s + 1, 2)), 550);
+    const minWait = new Promise((r) => setTimeout(r, 1700));
     try {
-      const { draft } = await api.draftListing(text, lang);
+      const [{ draft }] = await Promise.all([api.draftListing(text, lang), minWait]);
       setDraft(draft);
       setView("zh");
     } catch (e) {
       setErr(String((e as Error).message));
     } finally {
+      clearInterval(ticker);
+      setStep(-1);
       setBusy(false);
     }
   }
@@ -171,8 +207,8 @@ export default function HostNew() {
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
           {!draft && (
             <>
-              <p className="text-sm text-stone-600">{ui.lead}</p>
-              <div className="flex flex-col items-center gap-2 py-2">
+              {!busy && <p className="text-sm text-stone-600">{ui.lead}</p>}
+              <div className={`flex flex-col items-center gap-2 py-2 ${busy ? "hidden" : ""}`}>
                 <button
                   onClick={toggleMic}
                   className={`flex h-24 w-24 items-center justify-center rounded-full text-4xl text-white shadow-lg transition ${
@@ -192,7 +228,7 @@ export default function HostNew() {
                 className="w-full rounded-xl border border-stone-300 bg-stone-50 p-3 text-sm outline-none focus:border-emerald-500"
               />
               <div className="flex gap-2">
-                <button onClick={() => setText(SAMPLES[lang])} className="rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-700">
+                <button onClick={playSample} disabled={busy} className="rounded-xl border border-stone-300 px-3 py-2.5 text-sm text-stone-700 transition hover:bg-stone-50">
                   {ui.sample}
                 </button>
                 <button
@@ -204,6 +240,17 @@ export default function HostNew() {
                 </button>
               </div>
             </>
+          )}
+
+          {busy && step >= 0 && (
+            <div className="animate-pop space-y-2 rounded-xl bg-emerald-50 p-3">
+              {ui.steps.map((label, i) => (
+                <div key={label} className={`flex items-center gap-2 text-sm transition ${i <= step ? "text-emerald-900" : "text-emerald-900/35"}`}>
+                  {i < step ? <span>✅</span> : i === step ? <Spinner className="h-4 w-4 text-emerald-600" /> : <span className="opacity-40">○</span>}
+                  {label}
+                </div>
+              ))}
+            </div>
           )}
 
           {preview && (

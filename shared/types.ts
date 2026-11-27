@@ -44,6 +44,10 @@ export interface BookingItem {
   noteRu: string;
   noteKk: string;
   status: ItemStatus;
+  /** set on a declined item: provider that took it over */
+  replacedBy?: string;
+  /** set on a replacement item: provider that declined */
+  replaces?: string;
 }
 
 export interface Booking {

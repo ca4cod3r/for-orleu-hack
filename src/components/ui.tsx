@@ -34,7 +34,7 @@ export function EngineBadge({ engine }: { engine: Engine | null }) {
 
 /** Wraps content in a phone mockup on desktop; renders full-bleed when embedded or on mobile. */
 export function Phone({ children, embed, className = "" }: { children: ReactNode; embed?: boolean; className?: string }) {
-  if (embed) return <div className={`h-full w-full overflow-hidden ${className}`}>{children}</div>;
+  if (embed) return <div className={`relative h-full w-full overflow-hidden ${className}`}>{children}</div>;
   return (
     <div className="min-h-full w-full bg-stone-100 md:flex md:items-center md:justify-center md:py-4 ornament">
       <div

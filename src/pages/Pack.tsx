@@ -4,6 +4,7 @@ import type { Booking, Provider } from "../../shared/types";
 import { formatKzt } from "../../shared/types";
 import { addDays, api, fmtDate, isEmbed, useOnline } from "../lib/api";
 import { Phone } from "../components/ui";
+import { translitName } from "../lib/translit";
 
 const PHRASES: { zh: string; kk: string; ru: string }[] = [
   { zh: "你好！", kk: "Сәлеметсіз бе!", ru: "Здравствуйте!" },
@@ -29,6 +30,7 @@ export default function Pack() {
   const [data, setData] = useState<Saved | null>(null);
   const [fromCache, setFromCache] = useState(false);
   const [show, setShow] = useState<(typeof PHRASES)[number] | null>(null);
+  const [missing, setMissing] = useState(false);
 
   useEffect(() => {
     const key = `qonaq-pack:${id}`;
@@ -50,7 +52,7 @@ export default function Pack() {
           if (raw) {
             setData(JSON.parse(raw));
             setFromCache(true);
-          }
+          } else setMissing(true);
         } catch {
           /* storage unavailable */
         }
@@ -105,11 +107,13 @@ export default function Pack() {
         </div>
 
         {!b ? (
-          <div className="p-6 text-center text-sm text-stone-500">加载中… / Загрузка…</div>
+          <div className="p-6 text-center text-sm text-stone-500">
+            {missing ? "未找到行程包，请联网后重新打开 · Пакет не найден, откройте его один раз с интернетом" : "加载中… / Загрузка…"}
+          </div>
         ) : (
           <div className="flex-1 space-y-4 overflow-y-auto p-3">
             <Section title="📋 行程 · маршрут">
-              {b.items.map((i, k) => {
+              {b.items.filter((i) => !i.replacedBy).map((i, k) => {
                 const p = byId[i.providerId];
                 return (
                   <div key={k} className="flex gap-3 border-b border-stone-100 py-2 last:border-0">
@@ -131,14 +135,16 @@ export default function Pack() {
             </Section>
 
             <Section title="📞 主人联系方式 · контакты">
-              {Array.from(new Set(b.items.map((i) => i.providerId))).map((pid) => {
+              {Array.from(new Set(b.items.filter((i) => !i.replacedBy).map((i) => i.providerId))).map((pid) => {
                 const p = byId[pid];
                 if (!p) return null;
                 return (
                   <a key={pid} href={`tel:${p.phone.replace(/\s/g, "")}`} className="flex items-center gap-3 py-1.5">
                     <span className="text-xl">{p.emoji}</span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold">{p.ownerName}</span>
+                      <span className="block text-sm font-semibold">
+                        {translitName(p.ownerName)} <span className="font-normal text-stone-400">· {p.ownerName}</span>
+                      </span>
                       <span className="block truncate text-xs text-stone-500">{p.title.zh}</span>
                     </span>
                     <span className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-bold text-white">{p.phone}</span>

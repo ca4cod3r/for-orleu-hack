@@ -1,8 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
-import type { BookingItem, Provider, TripPlan } from "../shared/types.js";
+import type { Booking, BookingItem, Provider, TripPlan } from "../shared/types.js";
 import { PROVIDER_TYPES, itemPrice } from "../shared/types.js";
+import { translitName } from "../shared/translit.js";
 
 const MODEL = "claude-opus-5-5";
 type Effort = "low" | "medium" | "high";
@@ -85,7 +86,7 @@ Rules:
 - Use Chinese place names: Kolsay 科尔赛湖, Kaindy 凯因迪湖, Saty 萨特村, Almaty 阿拉木图, Charyn 恰伦峡谷.
 - highlights: 3 short items per language.
 - xhs_post: a Xiaohongshu (小红书) style post in Chinese, 4–6 short lines with a few emoji, price line with 坚戈, and 3 hashtags.
-- emoji: a single emoji that represents the offer.
+- emoji: a single emoji that represents the offer. Never use flag emoji anywhere (they render as letters on Windows).
 - tags: 2–4 lowercase English keywords.`;
 
 export async function createListing(transcript: string, hostLang: "kk" | "ru"): Promise<{ draft: ListingDraft; engine: Engine }> {
@@ -106,11 +107,16 @@ export async function createListing(transcript: string, hostLang: "kk" | "ru"): 
         priceKzt: Math.max(0, Math.round(out.price_kzt)),
         unit: out.unit,
         capacity: Math.max(1, Math.round(out.capacity)),
-        emoji: out.emoji || "🏡",
-        title: out.title,
-        description: out.description,
-        highlights: out.highlights,
-        xhsPost: out.xhs_post,
+        emoji: noFlags(out.emoji).trim() || "🏡",
+        title: mapI18n(out.title, noFlags),
+        description: mapI18n(out.description, noFlags),
+        highlights: {
+          zh: out.highlights.zh.map(noFlags),
+          en: out.highlights.en.map(noFlags),
+          ru: out.highlights.ru.map(noFlags),
+          kk: out.highlights.kk.map(noFlags),
+        },
+        xhsPost: noFlags(out.xhs_post),
         tags: out.tags,
         source: transcript,
       },
@@ -175,7 +181,7 @@ Rules:
 - day is 1-based within the trip; time is "HH:MM" 24h. Order items by day and time. Make the schedule realistic (Almaty→Saty is ~4.5 h; horse trip to Kaindy ~3 h; dinner at 19:00).
 - title_zh: short Chinese title of the item. note_zh: one sentence for the tourist.
 - note_ru and note_kk: what the host must do, written to the host in Russian and in Kazakh (Cyrillic): who is coming, how many people, when, and any special requests (diet, children, beginners). Keep it to 1–2 sentences.
-- reply_zh: a friendly, concise reply in Chinese (3–5 sentences) that explains the plan. Do NOT state the total price or any sums; the app shows prices itself.
+- reply_zh: a friendly, concise reply in Chinese (3–5 sentences) that explains the plan and confirms any special requests you passed to hosts. No flag emoji. Do NOT state the total price or any sums; the app shows prices itself.
 - reply_ru: the same reply translated into Russian (shown to Kazakh jury/hosts as a subtitle).
 - summary_ru: one sentence in Russian summarizing the request for the village coordinator.
 - If the tourist's latest message changes the plan, return the full updated plan.`;
@@ -202,8 +208,8 @@ export async function planTrip(
         partySize: out.party_size,
         nights: out.nights,
         dateFrom: out.date_from,
-        replyZh: out.reply_zh,
-        replyRu: out.reply_ru,
+        replyZh: noFlags(out.reply_zh),
+        replyRu: noFlags(out.reply_ru),
         summaryRu: out.summary_ru,
         unmetZh: out.unmet_zh,
         items: out.items.map((i) => ({
@@ -212,8 +218,8 @@ export async function planTrip(
           time: i.time,
           qty: i.qty,
           priceKzt: 0,
-          titleZh: i.title_zh,
-          noteZh: i.note_zh,
+          titleZh: noFlags(i.title_zh),
+          noteZh: noFlags(i.note_zh),
           noteRu: i.note_ru,
           noteKk: i.note_kk,
           status: "pending",
@@ -227,6 +233,15 @@ export async function planTrip(
   }
   const lastTourist = conversation.filter((t) => t.role === "tourist").map((t) => t.text).join("\n");
   return { engine: "demo", plan: demoPlan(lastTourist, providers, today) };
+}
+
+function mapI18n<T extends Record<string, string>>(o: T, f: (s: string) => string): T {
+  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, f(v)])) as T;
+}
+
+/** Windows shows regional-indicator flags as letters ("CN"), so drop them from generated text. */
+export function noFlags(s: string) {
+  return s.replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, "").replace(/ {2,}/g, " ");
 }
 
 /** Validate model output against the catalog and compute prices on the server. */
@@ -288,59 +303,181 @@ function cnNumberBefore(text: string, suffixes: string[]): number | null {
   return null;
 }
 
-function demoPlan(text: string, providers: Provider[], today: string): TripPlan {
-  const party = cnNumberBefore(text, ["人", "位"]) ?? 2;
+interface Wishes {
+  party: number;
+  nights: number;
+  yurt: boolean;
+  horse: boolean;
+  guide: boolean;
+  noTransfer: boolean;
+  childAge: number | null;
+  child: boolean;
+  veg: boolean;
+  beginner: boolean;
+  elderly: boolean;
+  chinese: boolean;
+}
+
+function readWishes(text: string): Wishes {
+  const family = text.match(/一家(\d+|[一两二三四五六七八九十])口/);
+  const party =
+    (family ? (/\d/.test(family[1]) ? Number(family[1]) : CN_NUM[family[1]]) : null) ??
+    cnNumberBefore(text, ["人", "位", "口"]) ??
+    2;
   const nights = cnNumberBefore(text, ["晚", "夜"]) ?? Math.max(1, (cnNumberBefore(text, ["天"]) ?? 2) - 1);
+  const age = text.match(/(\d+)\s*岁的?(?:孩子|小孩|儿童|宝宝|女儿|儿子)/);
+  const child = /孩子|小孩|儿童|宝宝|女儿|儿子/.test(text);
+  return {
+    party,
+    nights,
+    yurt: /毡房|蒙古包|帐篷|星星|星空/.test(text),
+    horse: /骑马|马/.test(text),
+    guide: /徒步|向导|导游|爬山/.test(text),
+    noTransfer: /自驾|租车|我们有车|自己开车/.test(text),
+    childAge: child && age ? Number(age[1]) : null,
+    child,
+    veg: /素食|吃素|不吃肉/.test(text),
+    beginner: /新手|第一次骑|不会骑/.test(text),
+    elderly: /老人|父母|爷爷|奶奶|外婆|外公/.test(text),
+    chinese: /中文|汉语|普通话/.test(text),
+  };
+}
+
+const UNMET: [RegExp, string][] = [
+  [/滑雪/, "萨特村目前没有提供滑雪的家庭，这次行程里没有安排。"],
+  [/温泉/, "村里没有温泉，可以用艾古丽家的传统桑拿（巴尼亚）代替。"],
+  [/酒店|宾馆|五星/, "萨特村没有酒店，我们为您安排的是当地家庭民宿和毡房。"],
+  [/直升机|热气球/, "目前村里没有直升机或热气球服务。"],
+];
+
+function demoPlan(text: string, providers: Provider[], today: string): TripPlan {
+  const w = readWishes(text);
+  const { party, nights } = w;
   const byType = (t: Provider["type"]) => providers.filter((p) => p.type === t);
-  const wantsYurt = /毡房|蒙古包|帐篷/.test(text);
-  const wantsHorse = /骑马|马/.test(text);
-  const wantsFood = /吃|美食|饭|菜|手抓肉/.test(text);
-  const wantsGuide = /徒步|向导|导游|爬山/.test(text);
-  const noTransfer = /自驾|租车|我们有车/.test(text);
+
+  // Special requests, translated for the hosts.
+  const extrasRu: string[] = [];
+  const extrasKk: string[] = [];
+  const extrasZh: string[] = [];
+  if (w.child) {
+    extrasRu.push(w.childAge ? `с ребёнком ${w.childAge} лет` : "с ребёнком");
+    extrasKk.push(w.childAge ? `${w.childAge} жастағы баламен` : "баламен");
+    extrasZh.push(w.childAge ? `有${w.childAge}岁的孩子` : "有孩子同行");
+  }
+  if (w.elderly) {
+    extrasRu.push("есть пожилые гости");
+    extrasKk.push("егде жастағы қонақтар бар");
+    extrasZh.push("有老人同行");
+  }
+  if (w.veg) extrasZh.push("有人吃素");
+  // Diet matters only to hosts who feed the guests.
+  const vegRu = "есть вегетарианец — нужно блюдо без мяса";
+  const vegKk = "ет жемейтін қонақ бар — етсіз тағам керек";
+  const group = (p: Provider) => {
+    const feeds = w.veg && (p.type === "food" || p.type === "stay" || p.type === "yurt");
+    const ru = [...extrasRu, ...(feeds ? [vegRu] : [])];
+    const kk = [...extrasKk, ...(feeds ? [vegKk] : [])];
+    return {
+      ru: `${party} гостя(ей) из Китая${ru.length ? ", " + ru.join(", ") : ""}`,
+      kk: `Қытайдан ${party} қонақ${kk.length ? ", " + kk.join(", ") : ""}`,
+    };
+  };
 
   const items: BookingItem[] = [];
-  const add = (p: Provider | undefined, day: number, time: string, qty: number, titleZh: string, noteZh: string) => {
+  const add = (p: Provider | undefined, day: number, time: string, qty: number, titleZh: string, noteZh: string, ru: string, kk: string) => {
     if (!p) return;
-    items.push({
-      providerId: p.id,
-      day,
-      time,
-      qty,
-      priceKzt: 0,
-      titleZh,
-      noteZh,
-      noteRu: `${party} гостя(ей) из Китая, день ${day}, ${time}. ${p.unit === "night" ? `${qty} ноч.` : ""}`.trim(),
-      noteKk: `Қытайдан ${party} қонақ, ${day}-күн, ${time}. ${p.unit === "night" ? `${qty} түн.` : ""}`.trim(),
-      status: "pending",
-    });
+    const g = group(p);
+    items.push({ providerId: p.id, day, time, qty, priceKzt: 0, titleZh, noteZh, noteRu: `${g.ru}. ${ru}`, noteKk: `${g.kk}. ${kk}`, status: "pending" });
   };
 
   const transfer = byType("transfer")[0];
-  if (!noTransfer) add(transfer, 1, "08:00", 1, "阿拉木图 → 萨特村接送", "早上8点在阿拉木图酒店门口接您，途中在恰伦峡谷拍照。");
-  const stay = (wantsYurt ? byType("yurt")[0] : undefined) ?? byType("stay").find((p) => p.capacity >= party) ?? byType("stay")[0];
-  add(stay, 1, "13:30", nights, stay?.title.zh ?? "住宿", `入住${nights}晚，主人会准备热茶迎接您。`);
-  if (wantsHorse || !wantsGuide) add(byType("horse")[0], Math.min(2, nights + 1), "10:00", party, "骑马去凯因迪湖", "当地牧民带路，新手也可以，往返约3小时。");
-  if (wantsGuide) add(byType("guide")[0], 1, "15:00", 1, "科尔赛湖徒步", "向导带您从一号湖走向二号湖。");
-  // A home dinner is the core "village" experience, so the demo engine always offers it.
-  add(byType("food")[0], 1, "19:00", party, "哈萨克家宴 · 手抓肉", "在哈萨克家庭里吃手抓肉，喝奶茶。");
-  if (!noTransfer) add(transfer, nights + 1, "15:00", 1, "萨特村 → 阿拉木图", "下午3点出发返回阿拉木图。");
+  if (!w.noTransfer && transfer) {
+    add(transfer, 1, "08:00", 1, "阿拉木图 → 萨特村接送", "早上8点在阿拉木图酒店门口接您，途中在恰伦峡谷停留拍照。",
+      "Забрать у отеля в Алматы в 08:00, по пути остановка на Чарыне.",
+      "Алматыдағы қонақүйден 08:00-де алу, жолда Шарында аялдама.");
+  }
 
-  const plan = finalizePlan(
+  // Accommodation: fill capacity, yurt first if the tourist asked for it.
+  const beds = [...(w.yurt ? byType("yurt") : []), ...byType("stay").sort((a, b) => b.capacity - a.capacity), ...(w.yurt ? [] : byType("yurt"))];
+  let placed = 0;
+  for (const p of beds) {
+    if (placed >= party) break;
+    const zh = p.type === "yurt" ? `入住毡房${nights}晚，晚上可以看星空。` : `入住${nights}晚，主人会准备热茶迎接您。`;
+    add(p, 1, "13:30", nights, p.title.zh, zh, `Заезд в 13:30, ${nights} ноч.`, `13:30-да кіру, ${nights} түн.`);
+    placed += p.capacity;
+  }
+
+  const rideDay = Math.min(2, nights + 1);
+  if (w.horse || !w.guide) {
+    const calm = w.beginner || w.child || w.elderly;
+    add(byType("horse")[0], rideDay, "10:00", party, "骑马去凯因迪湖",
+      `当地牧民带路，往返约3小时${calm ? "，已请主人准备温顺的马" : "，新手也可以"}。`,
+      `Конная прогулка к Кайынды в 10:00${calm ? ", нужны спокойные лошади" : ""}.`,
+      `Қайыңдыға атпен серуен 10:00-де${calm ? ", жуас аттар керек" : ""}.`);
+  }
+  if (w.guide) {
+    const g = byType("guide")[0];
+    add(g, 1, "15:00", 1, "科尔赛湖徒步", `向导${g ? translit(g.ownerName) : ""}带您从一号湖走向二号湖${w.chinese ? "，他会说简单中文" : ""}。`,
+      `Поход Кольсай 1 → 2 в 15:00${w.chinese ? ", гости просят гида с китайским" : ""}.`,
+      `Көлсай 1 → 2 жаяу серуен 15:00-де${w.chinese ? ", қонақтар қытайша сөйлейтін гид сұрайды" : ""}.`);
+  }
+  // A home dinner is the core "village" experience, so the demo engine always offers it.
+  add(byType("food")[0], 1, "19:00", party, w.veg ? "哈萨克家宴 · 素食" : "哈萨克家宴 · 手抓肉",
+    w.veg ? "在哈萨克家庭里吃晚饭，主人会准备素食。" : "在哈萨克家庭里吃手抓肉，喝奶茶。",
+    `Ужин в 19:00${w.veg ? ", без мяса" : ""}.`, `Кешкі ас 19:00-де${w.veg ? ", етсіз" : ""}.`);
+  if (!w.noTransfer && transfer) {
+    add(transfer, nights + 1, "15:00", 1, "萨特村 → 阿拉木图", "下午3点出发返回阿拉木图。",
+      "Обратно в Алматы, выезд в 15:00.", "Алматыға қайту, 15:00-де шығу.");
+  }
+
+  const unmet = UNMET.filter(([re]) => re.test(text)).map(([, zh]) => zh).join(" ");
+  const rideZh = w.horse || !w.guide ? "骑马去凯因迪湖看水下森林，" : "";
+  const rideRu = w.horse || !w.guide ? "конная прогулка к озеру Кайынды, " : "";
+  const stayZh = w.yurt ? "住传统毡房" : "住在当地家庭民宿";
+  const stayRu = w.yurt ? "ночёвка в юрте" : "ночёвка в местном гостевом доме";
+  const extrasLine = extrasZh.length ? `我已经告诉主人：${extrasZh.join("，")}。` : "";
+  const allRu = [...extrasRu, ...(w.veg ? ["есть вегетарианец"] : [])];
+  const extrasLineRu = allRu.length ? `Я уже передал хозяевам: ${allRu.join(", ")}.` : "";
+
+  return finalizePlan(
     {
       partySize: party,
       nights,
       dateFrom: nextSaturday(today),
-      replyZh: `您好！欢迎来到萨特村🇰🇿 我为您${party}位安排了${nights}晚的行程：住在当地家庭民宿，${wantsHorse || !wantsGuide ? "骑马去凯因迪湖看水下森林，" : ""}${wantsGuide ? "跟向导徒步科尔赛湖，" : ""}晚上在哈萨克人家里吃手抓肉。所有服务都由村里的家庭提供，确认后主人们会直接收到订单。`,
-      replyRu: `Здравствуйте! Добро пожаловать в Саты 🇰🇿 Я собрал для вас (${party} чел.) программу на ${nights} ноч.: ночёвка в местном гостевом доме, ${wantsHorse || !wantsGuide ? "конная прогулка к озеру Кайынды, " : ""}${wantsGuide ? "поход с гидом на Кольсай, " : ""}вечером бешбармак в казахской семье. Все услуги оказывают семьи из села — после подтверждения хозяева сразу получат заказ.`,
-      summaryRu: `Группа ${party} чел. из Китая, ${nights} ноч., интересы: ${[wantsHorse && "лошади", wantsFood && "еда", wantsGuide && "поход", wantsYurt && "юрта"].filter(Boolean).join(", ") || "природа"}.`,
-      unmetZh: "",
+      replyZh: `您好！欢迎来到萨特村 🏔️ 我为您${party}位安排了${nights}晚的行程：${stayZh}，${rideZh}${w.guide ? "跟向导徒步科尔赛湖，" : ""}晚上在哈萨克人家里吃饭。${extrasLine}所有服务都由村里的家庭提供，预订后主人们会直接收到订单。`,
+      replyRu: `Здравствуйте! Добро пожаловать в Саты 🏔️ Я собрал для вас (${party} чел.) программу на ${nights} ноч.: ${stayRu}, ${rideRu}${w.guide ? "поход с гидом на Кольсай, " : ""}вечером ужин в казахской семье. ${extrasLineRu} Все услуги оказывают семьи из села — после брони хозяева сразу получат заказ.`.replace(/\s+/g, " "),
+      summaryRu: `Группа ${party} чел. из Китая, ${nights} ноч.${allRu.length ? ", " + allRu.join(", ") : ""}.`,
+      unmetZh: unmet,
       items,
       totalKzt: 0,
     },
     providers,
     today,
   );
-  return plan;
+}
+
+/** Pick a provider to take over an item a host declined: same type first, then the other kind of bed. */
+export function findReplacement(booking: Booking, declined: BookingItem, providers: Provider[]): Provider | undefined {
+  const declinedProvider = providers.find((p) => p.id === declined.providerId);
+  if (!declinedProvider) return undefined;
+  const busy = new Set(booking.items.filter((i) => i.status !== "declined").map((i) => i.providerId));
+  const refused = new Set(booking.items.filter((i) => i.status === "declined").map((i) => i.providerId));
+  const isBed = (p?: Provider) => p?.type === "stay" || p?.type === "yurt";
+  // Beds still held by other hosts; the replacement must cover the rest of the party.
+  const otherBeds = [...busy]
+    .map((id) => providers.find((p) => p.id === id))
+    .filter((p): p is Provider => isBed(p) && p!.id !== declinedProvider.id)
+    .reduce((s, p) => s + p.capacity, 0);
+  const needBeds = isBed(declinedProvider) ? Math.max(0, booking.partySize - otherBeds) : 0;
+  const kinds: Provider["type"][] =
+    declinedProvider.type === "stay" ? ["stay", "yurt"] : declinedProvider.type === "yurt" ? ["yurt", "stay"] : [declinedProvider.type];
+  for (const kind of kinds) {
+    const alt = providers
+      .filter((p) => p.type === kind && !busy.has(p.id) && !refused.has(p.id) && p.capacity >= needBeds)
+      .sort((a, b) => b.capacity - a.capacity)[0];
+    if (alt) return alt;
+  }
+  return undefined;
 }
 
 const TYPE_RULES: [RegExp, Provider["type"]][] = [
@@ -351,22 +488,7 @@ const TYPE_RULES: [RegExp, Provider["type"]][] = [
   [/гид|жол көрсет|поход|экскурс/i, "guide"],
 ];
 
-const TRANSLIT: Record<string, string> = {
-  а: "a", ә: "a", б: "b", в: "v", г: "g", ғ: "gh", д: "d", е: "e", ё: "yo", ж: "zh", з: "z", и: "i", й: "y", і: "i",
-  к: "k", қ: "q", л: "l", м: "m", н: "n", ң: "ng", о: "o", ө: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ұ: "u",
-  ү: "u", ф: "f", х: "kh", һ: "h", ц: "ts", ч: "ch", ш: "sh", щ: "sch", ъ: "", ы: "y", ь: "", э: "e", ю: "yu", я: "ya",
-};
-
-function translit(s: string) {
-  return [...s]
-    .map((ch) => {
-      const lo = ch.toLowerCase();
-      const t = TRANSLIT[lo];
-      if (t === undefined) return ch;
-      return ch === lo ? t : t.charAt(0).toUpperCase() + t.slice(1);
-    })
-    .join("");
-}
+const translit = translitName;
 
 function demoListing(text: string, hostLang: "kk" | "ru"): ListingDraft {
   const type = TYPE_RULES.find(([re]) => re.test(text))?.[1] ?? "stay";

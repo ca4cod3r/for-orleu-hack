@@ -1,5 +1,5 @@
 // Qonaq service worker: keeps the app shell and trip packs available offline (Kolsay has no stable signal).
-const CACHE = "qonaq-v2";
+const CACHE = "qonaq-v3";
 
 // Precache the shell AND the hashed build assets referenced by index.html,
 // so the very first visit is enough to work offline later.

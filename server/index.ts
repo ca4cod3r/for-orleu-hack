@@ -1,11 +1,13 @@
 import express from "express";
 import path from "node:path";
 import fs from "node:fs";
+import os from "node:os";
 import type { Booking, Provider } from "../shared/types.js";
 import { PROVIDER_TYPES } from "../shared/types.js";
 import { db, events, newId } from "./db.js";
 import { aiEngine, createListing, planTrip, type ChatTurn, type ListingDraft } from "./ai.js";
 import { notifyBooking, startTelegram, telegramInfo } from "./telegram.js";
+import { applyStatus } from "./booking.js";
 
 try {
   process.loadEnvFile();
@@ -23,6 +25,24 @@ function pub(p: Provider): Provider {
   const { telegramChatId, ...rest } = p;
   return { ...rest, telegramLinked: Boolean(telegramChatId) };
 }
+
+/** Private IPv4 addresses of this laptop, so phones on the same Wi-Fi can open the demo via QR. */
+app.get("/api/lan", (req, res) => {
+  // Only the laptop itself (or its LAN) may learn its addresses; never answer the public internet.
+  const ip = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+  if (!/^(127\.|::1$|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)) return res.json({ ips: [] });
+  const skip = /vethernet|virtual|vmware|vbox|radmin|hamachi|wsl|docker|loopback|tailscale|zerotier/i;
+  const ips: { name: string; address: string }[] = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    if (skip.test(name)) continue;
+    for (const a of list ?? []) {
+      if (a.family === "IPv4" && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)) {
+        ips.push({ name, address: a.address });
+      }
+    }
+  }
+  res.json({ ips });
+});
 
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, engine: aiEngine(), today: today(), telegram: telegramInfo() });
@@ -108,9 +128,10 @@ app.post("/api/bookings/:id/items/:providerId", (req, res) => {
   if (status !== "confirmed" && status !== "declined" && status !== "pending") {
     return res.status(400).json({ error: "bad status" });
   }
-  const b = db.setItemStatus(req.params.id, req.params.providerId, status);
-  if (!b) return res.status(404).json({ error: "not found" });
-  res.json(b);
+  const r = applyStatus(req.params.id, req.params.providerId, status);
+  if (!r) return res.status(404).json({ error: "not found" });
+  if (r.takenBy) notifyBooking(r.booking, [r.takenBy]).catch(() => {});
+  res.json(r.booking);
 });
 
 app.get("/api/hosts/:providerId/orders", (req, res) => {
@@ -118,8 +139,7 @@ app.get("/api/hosts/:providerId/orders", (req, res) => {
   const orders = db
     .bookings()
     .filter((b) => b.status === "booked" && b.items.some((i) => i.providerId === pid))
-    .map((b) => ({ booking: b, items: b.items.filter((i) => i.providerId === pid) }))
-    .reverse();
+    .map((b) => ({ booking: b, items: b.items.filter((i) => i.providerId === pid) }));
   res.json(orders);
 });
 
