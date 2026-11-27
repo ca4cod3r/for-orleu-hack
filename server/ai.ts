@@ -15,10 +15,17 @@ export type Engine = "claude" | "demo";
 
 let client: Anthropic | null = null;
 export function aiEngine(): Engine {
-  if (!process.env.ANTHROPIC_API_KEY) return "demo";
+  // Hosting dashboards often keep a trailing newline/space from copy-paste; that breaks the HTTP header.
+  const apiKey = process.env.ANTHROPIC_API_KEY?.trim().replace(/^["']|["']$/g, "");
+  if (!apiKey) return "demo";
   // Stage-friendly limits: one retry, 60 s cap, then the demo engine takes over.
-  client ??= new Anthropic({ maxRetries: 1, timeout: 60_000 });
+  client ??= new Anthropic({ apiKey, maxRetries: 1, timeout: 60_000 });
   return "claude";
+}
+
+/** Never let a secret reach the logs (error messages can echo request headers). */
+export function redact(s: string) {
+  return s.replace(/sk-ant-[A-Za-z0-9_-]+/g, "sk-ant-…").replace(/\d{6,}:[A-Za-z0-9_-]{20,}/g, "<telegram-token>");
 }
 
 async function structured<S extends z.ZodType>(
@@ -46,8 +53,8 @@ async function structured<S extends z.ZodType>(
   } catch (err) {
     if (err instanceof Anthropic.AuthenticationError) console.error("[ai] invalid ANTHROPIC_API_KEY");
     else if (err instanceof Anthropic.RateLimitError) console.error("[ai] rate limited");
-    else if (err instanceof Anthropic.APIError) console.error(`[ai] API error ${err.status}: ${err.message}`);
-    else console.error("[ai] request failed:", err);
+    else if (err instanceof Anthropic.APIError) console.error(`[ai] API error ${err.status}: ${redact(err.message)}`);
+    else console.error("[ai] request failed:", redact(String((err as Error)?.message ?? err)));
     return null;
   }
 }

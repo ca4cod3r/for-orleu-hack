@@ -4,6 +4,7 @@ import type { Booking, BookingItem, Provider } from "../shared/types.js";
 import { TYPE_LABEL, formatKzt } from "../shared/types.js";
 import { db } from "./db.js";
 import { applyStatus } from "./booking.js";
+import { redact } from "./ai.js";
 
 const KK_MONTHS = ["қаңтар", "ақпан", "наурыз", "сәуір", "мамыр", "маусым", "шілде", "тамыз", "қыркүйек", "қазан", "қараша", "желтоқсан"];
 const RU_MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
@@ -83,7 +84,7 @@ export async function notifyBooking(b: Booking, only?: string[]) {
         });
       } catch (err) {
         const m = (err as Error).message;
-        console.error("[telegram] send failed:", m);
+        console.error("[telegram] send failed:", redact(m));
         // A chat that no longer exists (or blocked the bot) must not look "connected" in the inbox.
         if (/chat not found|blocked|deactivated/i.test(m)) db.setProviderChat(pid, undefined);
       }
@@ -212,17 +213,17 @@ async function loop() {
       const updates = await api<Update[]>("getUpdates", { offset, timeout: 25, allowed_updates: ["message", "callback_query"] });
       for (const u of updates) {
         offset = u.update_id + 1;
-        await handle(u).catch((e) => console.error("[telegram] handler:", (e as Error).message));
+        await handle(u).catch((e) => console.error("[telegram] handler:", redact((e as Error).message)));
       }
     } catch (err) {
-      console.error("[telegram] poll failed:", (err as Error).message);
+      console.error("[telegram] poll failed:", redact((err as Error).message));
       await new Promise((r) => setTimeout(r, 5000));
     }
   }
 }
 
 export async function startTelegram() {
-  token = process.env.TELEGRAM_BOT_TOKEN ?? "";
+  token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim().replace(/^["']|["']$/g, "");
   if (!token) return;
   try {
     const me = await api<{ username: string }>("getMe");
@@ -231,7 +232,7 @@ export async function startTelegram() {
     loop();
     console.log(`[telegram] bot @${username} is polling`);
   } catch (err) {
-    console.error("[telegram] disabled:", (err as Error).message);
+    console.error("[telegram] disabled:", redact((err as Error).message));
     token = "";
   }
 }

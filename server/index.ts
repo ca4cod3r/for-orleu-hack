@@ -29,6 +29,8 @@ function pub(p: Provider): Provider {
 /** Private IPv4 addresses of this laptop, so phones on the same Wi-Fi can open the demo via QR. */
 app.get("/api/lan", (req, res) => {
   // Only the laptop itself (or its LAN) may learn its addresses; never answer the public internet.
+  // Behind a hosting proxy (Render etc.) the socket address is private but the caller is the internet.
+  if (req.headers["x-forwarded-for"]) return res.json({ ips: [] });
   const ip = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
   if (!/^(127\.|::1$|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)) return res.json({ ips: [] });
   const skip = /vethernet|virtual|vmware|vbox|radmin|hamachi|wsl|docker|loopback|tailscale|zerotier/i;
